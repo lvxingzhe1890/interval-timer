@@ -1,0 +1,470 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>间歇计时器</title>
+<link rel="manifest" href="manifest.json">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, sans-serif; margin:0; background:#1a1a2e;
+         color:#eee; min-height:100vh; display:flex; justify-content:center; }
+  .app { width:100%; max-width:480px; padding:20px; }
+  .view { display:none; }
+  .view.active { display:block; }
+  h1 { font-size:20px; margin:0 0 16px; }
+  .row { display:flex; gap:8px; align-items:center; margin-bottom:10px; }
+  input, select { padding:10px; border-radius:8px; border:1px solid #444;
+                  background:#222; color:#eee; font-size:15px; width:100%; }
+  button { padding:10px 16px; font-size:15px; border:none; border-radius:8px;
+           background:#e94560; color:#fff; cursor:pointer; white-space:nowrap; }
+  button.sec { background:#444; }
+  button.small { padding:6px 10px; font-size:13px; }
+  .plan-item { background:#222; border-radius:10px; padding:12px 14px;
+               margin-bottom:10px; display:flex; justify-content:space-between;
+               align-items:center; gap:8px; }
+  .plan-item.active { border:1px solid #e94560; }
+  .plan-info { flex:1; cursor:pointer; }
+  .plan-meta { font-size:12px; color:#aaa; margin-top:4px; }
+  .plan-actions { display:flex; gap:6px; flex-shrink:0; }
+  .stage-row { display:flex; gap:6px; margin-bottom:8px; }
+  .stage-row input[type=text] { flex:2; }
+  .stage-row input[type=number] { flex:1; min-width:0; }
+  .stage-row select { flex:0 0 76px; }
+  #timer { font-size:72px; font-weight:bold; text-align:center;
+           font-variant-numeric:tabular-nums; margin:24px 0 8px; }
+  #stageLabel { text-align:center; font-size:20px; color:#e94560;
+                transition: transform .2s; }
+  #stageLabel.flash { transform: scale(1.12); }
+  #stageProgressWrap { height:8px; background:#333; border-radius:4px;
+                       margin:12px 0 0; overflow:hidden; }
+  #stageProgress { height:100%; width:0%; background:#e94560;
+                   transition: width .25s linear; }
+  #cycleInfo { text-align:center; color:#aaa; margin-bottom:20px; }
+  .center { text-align:center; }
+  .btns { display:flex; gap:10px; justify-content:center; margin-top:20px; }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <!-- 主界面 -->
+  <div id="viewList" class="view active">
+    <h1>我的计时计划</h1>
+    <div id="planList"></div>
+    <button id="newPlanBtn" style="width:100%;margin-top:8px;">+ 新建计划</button>
+  </div>
+
+  <!-- 编辑页 -->
+  <div id="viewEdit" class="view">
+    <h1 id="editTitle">编辑计划</h1>
+    <div class="row">
+      <label style="width:60px;">名称</label>
+      <input id="planName" type="text" placeholder="计划名称">
+    </div>
+    <div class="row">
+      <label style="width:60px;">循环</label>
+      <input id="planCycles" type="number" min="1" value="4">
+      <span style="font-size:13px;color:#aaa;">轮</span>
+    </div>
+    <div style="margin:14px 0 8px;font-size:14px;color:#aaa;">阶段（可选小时/分钟/秒，可填小数）</div>
+    <div id="stageList"></div>
+    <button id="addStageBtn" class="sec" style="width:100%;">+ 添加阶段</button>
+    <div class="btns">
+      <button id="savePlanBtn">保存</button>
+      <button id="cancelEditBtn" class="sec">取消</button>
+    </div>
+  </div>
+
+  <!-- 计时页 -->
+  <div id="viewTimer" class="view">
+    <h1 id="timerPlanName" class="center"></h1>
+    <div id="stageLabel">准备</div>
+    <div id="stageProgressWrap"><div id="stageProgress"></div></div>
+    <div id="timer">00:00</div>
+    <div id="cycleInfo"></div>
+    <div class="btns">
+      <button id="startBtn">开始</button>
+      <button id="skipBtn" class="sec">跳过</button>
+      <button id="resetBtn" class="sec">重置</button>
+    </div>
+    <div class="btns" style="margin-top:14px;">
+      <button id="backBtn" class="sec small">返回主界面</button>
+    </div>
+  </div>
+
+</div>
+
+<script>
+// ========== 存储层 ==========
+const STORAGE_KEY = 'interval_plans_v3';
+let store = loadStore();
+
+function uid() { return 'p_' + Date.now().toString(36) + Math.random().toString(36).slice(2,6); }
+
+function normalizeStage(st) {
+  const unit = ['hour','min','sec'].includes(st.unit) ? st.unit : 'min';
+  let duration = Number(st.duration);
+  if (!isFinite(duration) || duration <= 0) duration = unit === 'hour' ? 3600 : unit === 'min' ? 60 : 1;
+  return { label: st.label || '阶段', duration: Math.round(duration), unit };
+}
+
+function loadStore() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const data = JSON.parse(raw);
+      if (data && Array.isArray(data.plans)) {
+        data.plans.forEach(p => {
+          p.cycles = Math.max(1, parseInt(p.cycles) || 1);
+          p.stages = (p.stages || []).map(normalizeStage);
+        });
+        return data;
+      }
+    }
+  } catch(e) {}
+  return {
+    plans: [{
+      id: uid(),
+      name: '运动间歇',
+      stages: [
+        { label: '运动', duration: 180, unit: 'min' },
+        { label: '休息', duration: 60,  unit: 'min' }
+      ],
+      cycles: 4
+    }],
+    activePlanId: null
+  };
+}
+function saveStore() { localStorage.setItem(STORAGE_KEY, JSON.stringify(store)); }
+
+// ========== 视图 ==========
+const $ = id => document.getElementById(id);
+function showView(name) {
+  document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+  $('view' + name).classList.add('active');
+}
+
+// ========== 工具 ==========
+function escapeHtml(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+function toUnitValue(seconds, unit) {
+  if (unit === 'hour') return seconds / 3600;
+  if (unit === 'sec')  return seconds;
+  return seconds / 60;
+}
+function toSeconds(value, unit) {
+  const n = parseFloat(value) || 0;
+  const mul = unit === 'hour' ? 3600 : unit === 'sec' ? 1 : 60;
+  return Math.max(1, Math.round(n * mul));
+}
+
+// ========== 主界面 ==========
+function renderPlanList() {
+  const list = $('planList');
+  list.innerHTML = '';
+  if (store.plans.length === 0) {
+    list.innerHTML = '<div style="color:#aaa;text-align:center;padding:20px;">还没有计划，点下面新建一个</div>';
+    return;
+  }
+  store.plans.forEach(p => {
+    const div = document.createElement('div');
+    div.className = 'plan-item' + (p.id === store.activePlanId ? ' active' : '');
+    const totalSec = p.stages.reduce((s, x) => s + x.duration, 0) * p.cycles;
+    const totalMin = Math.round(totalSec / 60);
+    div.innerHTML = `
+      <div class="plan-info">
+        <div>${escapeHtml(p.name)}</div>
+        <div class="plan-meta">${p.stages.length} 个阶段 · ${p.cycles} 轮 · 约 ${totalMin} 分钟</div>
+      </div>
+      <div class="plan-actions">
+        <button class="small" data-start="${p.id}">开始</button>
+        <button class="small sec" data-edit="${p.id}">编辑</button>
+        <button class="small sec" data-del="${p.id}">删除</button>
+      </div>`;
+    div.querySelector('.plan-info').onclick = () => { store.activePlanId = p.id; saveStore(); renderPlanList(); };
+    div.querySelector('[data-start]').onclick = (e) => { e.stopPropagation(); startPlan(p.id); };
+    div.querySelector('[data-edit]').onclick = (e) => { e.stopPropagation(); openEdit(p.id); };
+    div.querySelector('[data-del]').onclick = (e) => { e.stopPropagation(); deletePlan(p.id); };
+    list.appendChild(div);
+  });
+}
+
+function deletePlan(id) {
+  if (!confirm('确定删除这个计划？')) return;
+  store.plans = store.plans.filter(p => p.id !== id);
+  if (store.activePlanId === id) store.activePlanId = null;
+  saveStore();
+  renderPlanList();
+}
+
+function startPlan(id) {
+  const plan = store.plans.find(p => p.id === id);
+  if (!plan) return;
+  store.activePlanId = id;
+  saveStore();
+  enterTimerAndRun(plan);
+}
+
+// ========== 编辑页 ==========
+let editingPlan = null;
+
+function openEdit(id) {
+  const p = id ? store.plans.find(x => x.id === id) : {
+    id: uid(), name: '', stages: [{ label: '阶段1', duration: 60, unit: 'min' }], cycles: 4
+  };
+  editingPlan = JSON.parse(JSON.stringify(p));
+  editingPlan.stages = editingPlan.stages.map(normalizeStage);
+  $('editTitle').textContent = id ? '编辑计划' : '新建计划';
+  $('planName').value = editingPlan.name;
+  $('planCycles').value = editingPlan.cycles;
+  renderStageRows();
+  showView('Edit');
+}
+
+function renderStageRows() {
+  const box = $('stageList');
+  box.innerHTML = '';
+  editingPlan.stages.forEach((st, i) => {
+    const row = document.createElement('div');
+    row.className = 'stage-row';
+    const val = toUnitValue(st.duration, st.unit);
+    row.innerHTML = `
+      <input type="text" value="${escapeHtml(st.label)}" placeholder="阶段名称">
+      <input type="number" min="0.1" step="0.1" value="${(+val.toFixed(2)).toString()}" placeholder="时长">
+      <select>
+        <option value="hour" ${st.unit==='hour'?'selected':''}>小时</option>
+        <option value="min"  ${st.unit==='min'?'selected':''}>分钟</option>
+        <option value="sec"  ${st.unit==='sec'?'selected':''}>秒</option>
+      </select>
+      <button class="small sec">删</button>`;
+    const [nameInp, valInp] = row.querySelectorAll('input');
+    const sel = row.querySelector('select');
+    nameInp.oninput = () => st.label = nameInp.value;
+    sel.onchange = () => {
+      st.unit = sel.value;
+      valInp.value = (+toUnitValue(st.duration, st.unit).toFixed(2)).toString();
+    };
+    valInp.oninput = () => { st.duration = toSeconds(valInp.value, st.unit); };
+    row.querySelector('button').onclick = () => {
+      editingPlan.stages.splice(i, 1);
+      renderStageRows();
+    };
+    box.appendChild(row);
+  });
+}
+
+$('addStageBtn').onclick = () => {
+  editingPlan.stages.push({ label: '阶段' + (editingPlan.stages.length + 1), duration: 60, unit: 'min' });
+  renderStageRows();
+};
+
+$('savePlanBtn').onclick = () => {
+  try {
+    const name = $('planName').value.trim() || '未命名计划';
+    const cycles = Math.max(1, parseInt($('planCycles').value) || 1);
+    if (!editingPlan.stages.length) { alert('至少需要一个阶段'); return; }
+    editingPlan.name = name;
+    editingPlan.cycles = cycles;
+    editingPlan.stages = editingPlan.stages.map(normalizeStage);
+    const idx = store.plans.findIndex(p => p.id === editingPlan.id);
+    if (idx >= 0) store.plans[idx] = editingPlan;
+    else store.plans.push(editingPlan);
+    saveStore();
+    showView('List');
+    renderPlanList();
+  } catch (err) {
+    alert('保存失败：' + err.message);
+  }
+};
+
+$('cancelEditBtn').onclick = () => { showView('List'); renderPlanList(); };
+$('newPlanBtn').onclick = () => openEdit(null);
+
+// ========== 提醒 ==========
+function beep(times = 1, longVibrate = false) {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    for (let i = 0; i < times; i++) {
+      const start = ctx.currentTime + i * 0.6;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.connect(gain); gain.connect(ctx.destination);
+      osc.frequency.value = 880;
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(0.3, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.4);
+      osc.start(start); osc.stop(start + 0.45);
+    }
+  } catch(e) {}
+  if (navigator.vibrate) navigator.vibrate(longVibrate ? [400,200,400,200,400] : 300);
+}
+
+// ========== 计时 ==========
+let timerState = {
+  plan: null, running: false,
+  stageIndex: 0, cycle: 1,
+  endTime: null, remaining: 0, ticker: null
+};
+
+function enterTimerAndRun(plan) {
+  clearInterval(timerState.ticker);
+  timerState = {
+    plan, running: false, stageIndex: 0, cycle: 1,
+    endTime: null, remaining: plan.stages[0].duration, ticker: null
+  };
+  $('timerPlanName').textContent = plan.name;
+  renderTimer();
+  showView('Timer');
+  beginRunning();
+}
+
+function beginRunning() {
+  if (timerState.running || !timerState.plan) return;
+  if (timerState.remaining <= 0) resetTimer();
+  timerState.endTime = Date.now() + timerState.remaining * 1000;
+  timerState.running = true;
+  timerState.ticker = setInterval(tick, 250);
+  renderTimer();
+}
+
+function fmt(sec) {
+  const total = Math.ceil(sec);
+  const h = Math.floor(total / 3600);
+  const m = String(Math.floor((total % 3600) / 60)).padStart(2, '0');
+  const s = String(total % 60).padStart(2, '0');
+  return h > 0 ? `${h}:${m}:${s}` : `${m}:${s}`;
+}
+
+function flashStageLabel() {
+  const el = $('stageLabel');
+  el.classList.add('flash');
+  setTimeout(() => el.classList.remove('flash'), 250);
+}
+
+function renderTimer() {
+  const p = timerState.plan;
+  if (!p) return;
+  const stage = p.stages[timerState.stageIndex];
+  if (stage) {
+    $('stageLabel').textContent =
+      `阶段 ${timerState.stageIndex + 1}/${p.stages.length} · ${stage.label}`;
+    const elapsed = stage.duration - timerState.remaining;
+    const pct = stage.duration > 0 ? Math.min(100, Math.max(0, elapsed / stage.duration * 100)) : 0;
+    $('stageProgress').style.width = pct + '%';
+    $('cycleInfo').textContent = `第 ${timerState.cycle} / ${p.cycles} 轮`;
+  } else {
+    $('stageLabel').textContent = '全部完成 🎉';
+    $('stageProgress').style.width = '100%';
+    $('cycleInfo').textContent = '';
+  }
+  $('timer').textContent = fmt(timerState.remaining);
+  $('startBtn').textContent = timerState.running ? '暂停' : '开始';
+}
+
+function tick() {
+  const now = Date.now();
+  timerState.remaining = Math.max(0, (timerState.endTime - now) / 1000);
+  if (timerState.remaining <= 0) {
+    handleStageEnd();
+  }
+  renderTimer();
+}
+
+function handleStageEnd() {
+  const p = timerState.plan;
+  const isLastStage = timerState.stageIndex >= p.stages.length - 1;
+  const isLastCycle = timerState.cycle >= p.cycles;
+
+  if (isLastStage && isLastCycle) {
+    beep(3, true);
+    clearInterval(timerState.ticker);
+    timerState.running = false;
+    timerState.remaining = 0;
+    $('stageLabel').textContent = '全部完成 🎉';
+    $('cycleInfo').textContent = '';
+    $('timer').textContent = '00:00';
+    $('startBtn').textContent = '开始';
+    $('stageProgress').style.width = '100%';
+    return;
+  }
+
+  beep(1, false);
+
+  if (!isLastStage) {
+    timerState.stageIndex++;
+  } else {
+    timerState.cycle++;
+    timerState.stageIndex = 0;
+  }
+  const next = p.stages[timerState.stageIndex];
+  timerState.remaining = next.duration;
+  timerState.endTime = Date.now() + next.duration * 1000;
+  flashStageLabel();
+}
+
+$('startBtn').onclick = () => {
+  if (!timerState.plan) return;
+  if (timerState.running) {
+    clearInterval(timerState.ticker);
+    timerState.running = false;
+    timerState.remaining = (timerState.endTime - Date.now()) / 1000;
+    renderTimer();
+    return;
+  }
+  beginRunning();
+};
+
+$('skipBtn').onclick = () => {
+  const p = timerState.plan;
+  if (!p) return;
+  const wasRunning = timerState.running;
+  clearInterval(timerState.ticker);
+  const isLastStage = timerState.stageIndex >= p.stages.length - 1;
+  const isLastCycle = timerState.cycle >= p.cycles;
+  if (isLastStage && isLastCycle) {
+    handleStageEnd();
+    return;
+  }
+  beep(1, false);
+  if (!isLastStage) timerState.stageIndex++;
+  else { timerState.cycle++; timerState.stageIndex = 0; }
+  const next = p.stages[timerState.stageIndex];
+  timerState.remaining = next.duration;
+  if (wasRunning) {
+    timerState.endTime = Date.now() + next.duration * 1000;
+    timerState.ticker = setInterval(tick, 250);
+  }
+  flashStageLabel();
+  renderTimer();
+};
+
+function resetTimer() {
+  clearInterval(timerState.ticker);
+  const p = timerState.plan;
+  if (!p) return;
+  timerState.running = false;
+  timerState.stageIndex = 0;
+  timerState.cycle = 1;
+  timerState.remaining = p.stages[0].duration;
+  timerState.endTime = null;
+  timerState.ticker = null;
+  renderTimer();
+}
+$('resetBtn').onclick = resetTimer;
+
+$('backBtn').onclick = () => {
+  clearInterval(timerState.ticker);
+  timerState.running = false;
+  showView('List');
+  renderPlanList();
+};
+
+// ========== 启动 ==========
+renderPlanList();
+</script>
+</body>
+</html>
